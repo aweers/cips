@@ -1,0 +1,105 @@
+max_steps = 240
+
+[model]
+name = "Qwen/Qwen3-1.7B-Base"
+
+[deployment]
+num_train_gpus = 1
+num_infer_gpus = 2
+
+[orchestrator]
+batch_size = 128
+group_size = 8
+seq_len = 8192
+max_inflight_rollouts = 256
+
+[orchestrator.algo]
+type = "cips"
+length_normalize = true
+coefficient_ema = 0.95
+coefficient_max = 1.0
+warmup_groups = 10
+max_paragraph_len = 256
+
+[orchestrator.algo.scorer]
+name = "Qwen/Qwen3-1.7B-Base"
+base_url = ["http://localhost:8100/v1"]
+
+[[orchestrator.pre_batch_filters]]
+type = "zero_advantage"
+enforce = true
+
+[orchestrator.train.sampling]
+temperature = 1.0
+max_completion_tokens = 2048
+extra_body = { top_p = 1.0 }
+
+[[orchestrator.train.env]]
+name = "dapo-math"
+env.taskset = { id = "math-env-v1", dataset_name = "open-r1/DAPO-Math-17k-Processed", dataset_subset = "en", question_key = "prompt", answer_key = "solution", task = { judge = "None" } }
+env.agent.harness = { id = "null" }
+env.agent.runtime = { type = "subprocess" }
+
+[orchestrator.eval]
+interval = 30
+skip_first_step = true
+
+[orchestrator.eval.sampling]
+temperature = 1.0
+top_p = 1.0
+max_completion_tokens = 2048
+
+[[orchestrator.eval.env]]
+name = "math500"
+env.taskset = { id = "math500-v1" }
+env.agent.harness = { id = "null" }
+env.agent.runtime = { type = "subprocess" }
+group_size = 8
+
+[[orchestrator.eval.env]]
+name = "aime2024"
+env.taskset = { id = "aime24-v1" }
+env.agent.harness = { id = "null" }
+env.agent.runtime = { type = "subprocess" }
+group_size = 16
+
+[[orchestrator.eval.env]]
+name = "aime2025"
+env.taskset = { id = "aime25-v1" }
+env.agent.harness = { id = "null" }
+env.agent.runtime = { type = "subprocess" }
+group_size = 16
+
+[[orchestrator.eval.env]]
+name = "minerva"
+env.taskset = { id = "minerva-v1" }
+env.agent.harness = { id = "null" }
+env.agent.runtime = { type = "subprocess" }
+group_size = 16
+
+[trainer.model]
+seq_len = 8192
+
+[trainer.optim]
+lr = 1e-6
+
+[trainer.loss]
+type = "custom"
+import_path = "prime_rl.trainer.rl.custom_losses.grpo_clip_loss_fn"
+
+[trainer.loss.kwargs]
+clip_eps_low = 0.2
+clip_eps_high = 0.2
+
+[inference]
+seed = 0
+
+[inference.model]
+max_model_len = 8192
+
+[orchestrator.renderer]
+name = "default"
+reasoning_parser = "think"
+
+[ckpt]
+interval = 120

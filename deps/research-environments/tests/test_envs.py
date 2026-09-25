@@ -1,0 +1,199 @@
+import contextlib
+import fcntl
+import json
+import os
+import shlex
+import subprocess
+import tempfile
+import tomllib
+from pathlib import Path
+
+import pytest
+
+# Timeout in seconds for each subprocess step
+INSTALL_TIMEOUT = 600  # 10 minutes for venv creation + package install
+IMPORT_TIMEOUT = 120  # 2 minutes for importing a package
+LOAD_TIMEOUT = 300  # 5 minutes for loading an environment (may download datasets)
+EVAL_TIMEOUT = 900  # 15 min; sandbox-backed envs can be slow to provision
+
+
+def _load_environment_python_code(env_name: str, env_args: dict) -> str:
+    env_args_json = json.dumps(env_args)
+    return (
+        "import json; "
+        "import verifiers as vf; "
+        f"env_args = json.loads({json.dumps(env_args_json)}); "
+        f"env = vf.load_environment({env_name!r}, **env_args)"
+    )
+
+
+def get_environments() -> list[Path]:
+    """Get all environments, or only changed environments if CHANGED_ENVS is set.
+
+    Envs live either directly under `environments/` or one level down in a semantic
+    group folder (e.g. `environments/swe/`). An env dir has a `pyproject.toml`; a
+    group folder has none, so we descend one level into it.
+    """
+    all_envs = []
+    for entry in Path("environments").iterdir():
+        if not entry.is_dir():
+            continue
+        if (entry / "pyproject.toml").is_file():
+            all_envs.append(entry)
+        else:
+            all_envs.extend(d for d in entry.iterdir() if d.is_dir() and (d / "pyproject.toml").is_file())
+
+    # v1 tasksets (the `*_v1` packages) are id-referenced and run under the verifiers v1
+    # runtime; they're covered by tests/v1/test_envs.py (the `eval` entrypoint), not the v0
+    # vf.load_environment + vf-eval flow here.
+    all_envs = [env for env in all_envs if not env.name.endswith("_v1")]
+
+    # Filter environments if CHANGED_ENVS is set (for PRs). CI reports changed dirs relative
+    # to `environments/` up to depth 2, i.e. `<group>/<env>` (or a bare `<env>` for anything
+    # top-level); match on the env's relative path or its name.
+    changed_envs = os.getenv("CHANGED_ENVS")
+    if changed_envs == "none":
+        return []
+    if changed_envs:
+        changed_list = [e.strip().removeprefix("environments/") for e in changed_envs.split(",") if e.strip()]
+        if changed_list:
+            all_envs = [
+                env
+                for env in all_envs
+                if str(env.relative_to("environments")) in changed_list or env.name in changed_list
+            ]
+
+    return all_envs
+
+
+@pytest.mark.parametrize("env_dir", get_environments(), ids=lambda x: x.name)
+def test_pyproject_exists(env_dir: Path):
+    """Test that the pyproject.toml file exists for the given environment directory."""
+    assert (env_dir / "pyproject.toml").exists(), "pyproject.toml does not exist"
+
+
+@pytest.mark.parametrize("env_dir", get_environments(), ids=lambda x: x.name)
+def test_pyproject_has_metadata(env_dir: Path):
+    """Test that the pyproject.toml file has the required metadata."""
+    with open(env_dir / "pyproject.toml", "rb") as f:
+        pyproject = tomllib.load(f)
+    assert "name" in pyproject["project"], "pyproject.toml does not have a name"
+    assert "version" in pyproject["project"], "pyproject.toml does not have a version"
+    assert "description" in pyproject["project"], "pyproject.toml does not have a description"
+    assert pyproject["project"]["description"] != "Your environment description here", (
+        "Still uses placeholder description"
+    )
+    keywords = pyproject["project"].get("keywords", pyproject["project"].get("tags"))
+    assert keywords is not None, "pyproject.toml does not have keywords"
+    assert keywords != ["placeholder-tag", "train", "eval"], "Still uses placeholder keywords"
+
+
+@pytest.mark.parametrize("env_dir", get_environments(), ids=lambda x: x.name)
+def test_readme_exists(env_dir: Path):
+    """Test that the README.md file exists for the given environment directory."""
+    assert (env_dir / "README.md").exists(), "README.md does not exist"
+
+
+@pytest.mark.parametrize("env_dir", get_environments(), ids=lambda x: x.name)
+def test_env(env_dir: Path, tmp_path_factory: pytest.TempPathFactory):
+    """Fixture that installs the given environment in a fresh virtual environment. Module-scoped to reuse the same venv for all tests."""
+    tmp_venv_dir = tmp_path_factory.mktemp(f"venv_{env_dir.name}")
+    # --prerelease=allow: the envs pin a verifiers 0.1.15.devN pre-release, and that build
+    # in turn needs pre-release `renderers` — uv only enables pre-releases for transitive
+    # deps with this flag (mirrors test_envs_v1).
+    cmd = (
+        f"cd {tmp_venv_dir} && uv venv --clear && source .venv/bin/activate && "
+        f"uv pip install --prerelease=allow {env_dir.absolute().as_posix()}"
+    )
+    try:
+        process = subprocess.run(
+            cmd,
+            shell=True,
+            executable="/bin/bash",
+            capture_output=True,
+            text=True,
+            timeout=INSTALL_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"Timed out after {INSTALL_TIMEOUT}s installing {env_dir.name}")
+    assert process.returncode == 0, f"Failed to create virtual environment: {process.stderr}"
+
+    help_test_can_import_env(tmp_venv_dir, env_dir)
+    help_test_can_load_env(tmp_venv_dir, env_dir)
+    help_test_can_eval_env(tmp_venv_dir, env_dir)
+
+
+def help_test_can_import_env(tmp_venv_dir: Path, env_dir: Path):
+    """Test that the environment can be imported as a package."""
+    python_code = f"import {env_dir.name} as env_module"
+    import_cmd = f"cd {tmp_venv_dir} && source .venv/bin/activate && uv run python -c {shlex.quote(python_code)}"
+    try:
+        process = subprocess.run(
+            import_cmd,
+            shell=True,
+            executable="/bin/bash",
+            capture_output=True,
+            text=True,
+            timeout=IMPORT_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"Timed out after {IMPORT_TIMEOUT}s importing {env_dir.name}")
+    assert process.returncode == 0, "Failed to import environment"
+
+
+def help_test_can_load_env(tmp_venv_dir: Path, env_dir: Path):
+    """Test that the environment can be loaded."""
+    python_code = _load_environment_python_code(env_dir.name, {})
+    load_cmd = f"cd {tmp_venv_dir} && source .venv/bin/activate && uv run python -c {shlex.quote(python_code)}"
+    try:
+        process = subprocess.run(
+            load_cmd,
+            shell=True,
+            executable="/bin/bash",
+            capture_output=True,
+            text=True,
+            timeout=LOAD_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"Timed out after {LOAD_TIMEOUT}s loading {env_dir.name}")
+    assert process.returncode == 0, "Failed to load environment"
+
+
+def help_test_can_eval_env(tmp_venv_dir: Path, env_dir: Path):
+    """Test that the environment can be run via vf-eval."""
+    eval_cmd = f"cd {tmp_venv_dir} && source .venv/bin/activate && uv run vf-eval {env_dir.name} -n 1 -r 1 -d -v -t 512 -a '{{}}'"
+    try:
+        if env_dir.name.endswith("_rlm"):
+            lock_path = Path(tempfile.gettempdir()) / "rlm_env_eval.lock"
+            with _exclusive_file_lock(lock_path):
+                process = subprocess.run(
+                    eval_cmd,
+                    shell=True,
+                    executable="/bin/bash",
+                    capture_output=True,
+                    text=True,
+                    timeout=EVAL_TIMEOUT,
+                )
+        else:
+            process = subprocess.run(
+                eval_cmd,
+                shell=True,
+                executable="/bin/bash",
+                capture_output=True,
+                text=True,
+                timeout=EVAL_TIMEOUT,
+            )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"Timed out after {EVAL_TIMEOUT}s evaluating {env_dir.name}")
+    assert process.returncode == 0, "Failed to evaluate environment"
+
+
+@contextlib.contextmanager
+def _exclusive_file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)

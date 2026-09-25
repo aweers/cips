@@ -1,0 +1,18 @@
+{
+    "$schema": "https://mintlify.com/docs.json",
+    "navigation": [
+        {
+            "group": "prime-rl",
+            "pages": [
+                "overview",
+                "configuration",
+                "training",
+                "inference",
+                "scaling",
+                "algorithms",
+                "advanced",
+                "development"
+            ]
+        }
+    ]
+}

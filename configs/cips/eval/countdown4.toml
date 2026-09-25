@@ -1,0 +1,27 @@
+num_rollouts = 16
+shuffle = false
+rich = false
+push = false
+max_concurrent = 128
+
+[env.taskset]
+id = "countdown-v1"
+prebuilt = true
+min_numbers = 4
+max_numbers = 4
+dataset_split = "test"
+
+[env.agent.harness]
+id = "null"
+
+[env.agent.runtime]
+type = "subprocess"
+
+[client]
+type = "eval"
+base_url = "http://localhost:8000/v1"
+
+[sampling]
+temperature = 1.0
+top_p = 1.0
+max_tokens = 2048

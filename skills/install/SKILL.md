@@ -1,0 +1,72 @@
+---
+name: install
+description: How to install prime-rl and its optional dependencies. Use when setting up the project, installing extras like DeepEP for multi-node expert parallelism, or troubleshooting dependency issues.
+---
+
+# Install
+
+## Source snapshots
+
+Dependencies are vendored in `deps/`; no submodule initialization is needed.
+Run `bash scripts/install.sh` to install the locked framework and CIPS tasksets.
+The script operates on the current checkout and does not clone upstream.
+
+## Sync
+
+```bash
+uv sync                                    # core only
+uv sync --group dev                        # + pytest, ruff, pre-commit
+uv sync --all-extras                       # + extras (flash-attn, flash-attn-cute, …)
+uv sync --all-extras --all-packages        # + all env packages (needed to train on them)
+uv sync --package prime-rl --package gsm8k-v1  # core + just one env
+```
+
+Environment packages under `deps/research-environments/environments/*/*` and `deps/verifiers/environments/*` are uv **workspace members**, auto-discovered — adding a new env needs no `pyproject.toml` change. They are opt-in: a plain `uv sync` / `--all-extras` does not install them (and would remove them if already present — re-run with `--all-packages`, or `--inexact` to keep them). Install all with `--all-packages`, or a subset with repeated `--package <env>` (include `--package prime-rl` to keep the core). If two envs pin conflicting transitive versions (all members share one lock), add the loser to `[tool.uv.workspace].exclude`.
+
+When bumping a package past the workspace-wide `exclude-newer = "7 days"` window, add it (and any newly-required transitives) to `[tool.uv.exclude-newer-package]` before refreshing `uv.lock`.
+
+## Optional extras
+
+### NemotronH (Mamba SSD kernels)
+
+```bash
+CUDA_HOME=/usr/local/cuda uv pip install mamba-ssm
+```
+
+Requires `nvcc`. Without `mamba-ssm`, NemotronH falls back to HF's pure-PyTorch SSD path, which computes softplus in bf16 and yields ~0.4 KL divergence vs vLLM. Do **not** install `causal-conv1d` unless your GPU arch matches the prebuilt kernels — the code falls back to `nn.Conv1d` when it's absent.
+
+### Trainer DeepEP backend
+
+`scripts/install_ep_kernels.sh` auto-detects the CUDA toolkit matching torch and the GPU arch, builds NVSHMEM + DeepEP from source, and skips if `deep_ep` already imports.
+
+```bash
+bash scripts/install_ep_kernels.sh
+```
+
+Flags: `--workspace DIR`, `--deepep-ref REF` (default `73b6ea4`), `--nvshmem-ver VER` (default `3.3.24`), `--configure-drivers` (multi-node IBGDA; needs sudo + reboot).
+
+Verify: `uv run python -c 'import deep_ep; print(deep_ep.__file__)'`.
+
+### llm-d router backend
+
+Multi-node / disaggregated deployments can route through the upstream llm-d Endpoint Picker instead of `vllm-router` (set `[...deployment.router] type = "llm-d"`). It needs three native binaries — install once:
+
+```bash
+bash scripts/install_llmd.sh   # builds epp + pd-sidecar from a pinned llm-d-router commit (vendored Go), fetches envoy
+```
+
+Binaries land in `third_party/llmd/bin/{epp,envoy,pd-sidecar}` (a shared path, so SLURM nodes see them). `epp` is pinned to the commit that includes the `vllmhttp-parser` (PR #1248) so prime-rl's renderer/TITO `/inference/v1/generate` path routes correctly. Override the pin with `LLMD_ROUTER_REF=<sha>`. The EPP + Envoy + endpoints configs are rendered from `templates/llmd/*.yaml.j2` (included into the SLURM script); only the per-node IPv4 addresses are filled in inline at launch time.
+
+## Key files
+
+- `pyproject.toml` — dependencies, extras, dependency groups
+- `uv.lock` — pinned lockfile (refresh with `uv sync --all-extras`)
+- `scripts/install.sh` — bootstrap installer
+- `scripts/install_ep_kernels.sh` — DeepEP build script
+
+## Publishing a source snapshot
+
+Keep Countdown `data/*/*.jsonl` included by `.gitignore`; the root ignores
+other JSONL run artifacts. Vendored packages need an accurate hatch-vcs
+fallback version because they have no Git metadata of their own. Check
+`uv lock --check` and build the vendored wheels after changing their metadata.

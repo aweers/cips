@@ -1,0 +1,5 @@
+*.jsonl -text
+environments/i3_logic_v1/i3_logic_v1/games/tasks/word_sorting/scripts/words_alpha.txt -text
+environments/i3_logic_v1/i3_logic_v1/games/tasks/word_sorting_mistake/scripts/words_alpha.txt -text
+environments/nl2repobench_v1/nl2repobench_v1/test_files/**/start.md -text
+*.pdf -text

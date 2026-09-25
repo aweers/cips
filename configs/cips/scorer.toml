@@ -1,0 +1,15 @@
+gpu_memory_utilization = 0.9
+enable_prefix_caching = true
+data_parallel_rpc_port = 18100
+max_num_seqs = 256
+
+[server]
+port = 8100
+
+[model]
+name = "Qwen/Qwen3-1.7B-Base"
+max_model_len = 8192
+
+[parallel]
+tp = 1
+dp = 1

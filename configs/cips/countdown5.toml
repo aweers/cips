@@ -1,0 +1,13 @@
+[[orchestrator.train.env]]
+name = "countdown-train"
+env.taskset = { id = "countdown-v1", prebuilt = true, min_numbers = 5, max_numbers = 5, dataset_split = "train" }
+env.agent.harness = { id = "null" }
+env.agent.runtime = { type = "subprocess" }
+
+[[orchestrator.eval.env]]
+name = "countdown-test"
+env.taskset = { id = "countdown-v1", prebuilt = true, min_numbers = 5, max_numbers = 5, dataset_split = "test" }
+env.agent.harness = { id = "null" }
+env.agent.runtime = { type = "subprocess" }
+group_size = 16
+num_examples = 500

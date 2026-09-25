@@ -1,0 +1,5 @@
+[model]
+name = "Qwen/Qwen3-4B-Base"
+
+[orchestrator.algo.scorer]
+name = "Qwen/Qwen3-4B-Base"
